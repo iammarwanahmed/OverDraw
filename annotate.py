@@ -15,7 +15,6 @@ Text tool: click where you want text, type, press Enter to place it.
 """
 import ctypes
 from datetime import datetime
-import math
 import os
 from pathlib import Path
 import struct
@@ -585,43 +584,27 @@ def add_divider():
 
 
 # ---------- round logo button: click = smoothly hide / show the toolbar ----------
-LOGO_PTS = [(0.24, 0.74), (0.38, 0.46), (0.58, 0.34), (0.76, 0.28)]  # pen swoosh
-LOGO_SIZE = 30
+LOGO_PNGS = {28: "iVBORw0KGgoAAAANSUhEUgAAABwAAAAcCAYAAAByDd+UAAAFYklEQVR42sWWX2xUxxXGf2fu3X/eXSeuSlrbJFWRbMSC1IrFEVFqxGNR6lAe1n5ojZIgUqmt2ko8IJ4QQghUqWqLlJbXFtGqbBUi8RIVXsofNQ4IYlnrIlYhUEMBuXFtLXvZ3XtnTh+4a9Zg07RqlZGO7tw7851vZr4z5x5YvpmOvgcMA+8AHwILgMa2EH97J57jreDjma0NSgBvAFcA10Gykrl47hsxlicW8EyyQeDiEw4jwC5DZOOxzm8XYx/PJG0PDAGfxsBwBZKVzMYYjX0MrURqOsjmOsj0vzERCY0xaoyZ831/6ElN2501wJyIqDEmigFLTEQ+C1mnBArMpVKpNZ1cBkgCE8YYXUaPz2ye56mIaE9Pj54+fVpPnDgRpVIpBSYKhUISMH4cXWMi8rJzLspms35fX99TAgtw+84dgiBY/h4Zg7UW3/e5cOEChUIBwMvn89HY2NjL1Wp1TESOAySNMVOA3bFjh52dndWV2sGDBxVQ3/ef2hmgg4ODum3bNt2/f7+qqkZRpKpq+/v7LTBVKpWSkk6nX200GudWrVolN2/elEqlwuHDh4nCEI1Xr6qICJOTk8zMzCAiqD4a9TwPay29vb2cPXuWdevWsXXrVoaGhjh06BA7d+7k5MmTaoxR59wWEonEMUCLxWKkqvqt1177jzQDtK+vT6emplRVtdVqqbVWx8fHdf369e1AasfFMeOc29SWSVVJJJN4nkcyfnaaiDzWVARrLatXr+bMmTNs2LCBZrOJMWZxvFKpkMvlUNU2cBOe5y0AunHjRmet1e3bty9Z/UqhL2L0Ky99VSuViqqqNhoNtdZqGIZaKpUU0F27dun169e1u7vbxbgFA3THWogxhmQisUyEGgw+Bh/B4Hkeqo7dPxinUChQq9VIJpM45xgdHaVcLmOMob+/n4GBAfL5vMS77jZt8e/fv8/kRx9x89atOFLAxBlJcTgiHBGKw1pL2jzH+d/c4+r0B+TzecIwZHR0lFOnTpFOp3HO0Wq1cM7hnFuygYWObP/oyDBLjrAv8TUdzv1Qv9l9QF9KDqlgdDj3Y/3Fc6rfWfczffe9sr4+sn3xyrSvzb59+1RVtbe31wFqjFnwRaSqqsVcLqdvvfmmlMt/5O69u2TM87ySfZtXsm+T875EYOcZTK+mPJ/jb61LFFIjfOy9z/lr73Li2xcXL38URfi+/6QqGueOqu/7/uUwDItr167VXx49yie3q/z11Nf5/otlGmHEX+rHuBL8gdefP8x8cIM/137Oi8lNzIQf4EVdbO75Ls36P5gNq6jTpdo/jmqN3y/7qVTqeBiGuwEThiFh1CKb+DLng6P8af6n1N08P3rhAsWuV7kW3OAnL0zQZb7Agr1Dzc0S6F0QhzEGMQbFLe7QWttOEAZwiUTiuL9nz55LBw4cmFbnColEQrvTXzTvh79jcvbxSu/cu83fOcmD1Cfckyvcan3Igp3BYZfNq1EUAdDV1YWIuJh0emRk5JKICCIyns/nf1utViPnnP/rXx3DRhaHw7mQUJuICOX3fs+ta/dBQARwhuFvDLNl6xaiKCT2haqSzWbZu3cv09PTUbFY9J1zO51zxwFMqVRKAhObN2/Wq1evRkG9rvUHDzQIAn0YBFqv1bXZaOruXd9Tg6cJP6G+9ygSjxw5oq1WS2u1mgZBoEEQaL1e13q9rufOnYsGBgYUmIg5jLTPN5VKrWk2m5eBnkwmY1XV6xRfVWk0GsseYSaTWUzmHRj78OFDD/gnsAm48dRfP5PJ/E9KjDZWROZin8uWjYtFlIh8+ihfSigiNu7/m9wqGs8N4/4zi6jPpUz8XArh/3up/y+XsEZ303csLgAAAABJRU5ErkJggg==", 42: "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", 56: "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"}
+ERASER_PNGS = {18: "iVBORw0KGgoAAAANSUhEUgAAABIAAAASCAYAAABWzo5XAAABP0lEQVR42q2TPS8FURCGn9ndqyFoRaVRibgahZ+g0Oj8BZVINBJ+hJ6oKUXrF6BQKUSlkUjQIPfeR+FsnNzgro9JNjM758zXO++Bf5L4yWW1AAqgGxH+qqJa9v3Hb5JUSc+pW+pk1mGjBFF3oq6oT77LpTrWqLO8mrrphzwnfaJWavFlsqyLYXU/BXbVXrJfkt6oR68+wyMiOuoEcAy0gQ5Qpi2bbIDHb8dRZ9TbbJy6k07mW/8U8CzJUrp4pE6r133jPKjLg5LMp+rb2dmUepOSXKlzOSVq6edBjcNZ5hsBRoFTYDEiLmocB22qXvVsNuZBRsqyCfmGkr2XgbpTj6K21DL7ogmrV9WFxq9fLSKip7aBXeA14XQPtIBxoNtfBxgC1iLiXC2q5AS4Aw4T+SIBL9DLgslIWaWY/Ozv8gYxPnJFYktzbwAAAABJRU5ErkJggg==", 27: "iVBORw0KGgoAAAANSUhEUgAAABsAAAAbCAYAAACN1PRVAAAB2UlEQVR42u2WsUscURDGZy6nRhQJIZ0QkkJimcJG0MJGQpr8Bem0SxcCaW2O2ImdnSR219iki5VYGEsLEa6VJATBRnJ3udufzfdkstyZvXPtHDh23zz2+2a+mTf3zO6tBPMyQIAHZobwMnen9EgBByp3LglQAVzvK8A34JP813tlyZYy2+Rf29JetQyiqp6PgK8i+At0gJbW72NQtyV6ARwHomRZWL8ZilByJeleAb97ECXrivQCeDpQE6WC6/1jAO3Q39p6vi6cXYwI2AqRdwsQnQKPlZkX7bhJoF4woyTrATCdSlCU6DlwKIB94Esfwiz4doCHeWVulA5YBH4IYBeYlH8vRxglXetVghunAvAS+COAjdz+E+BE2aT6NIG3SZVC0yOcow8C2U5+BTGq9Xw4wGfAwsBTI0g4p6jPgSX5xvScBb6L6Ah4NvR4Cs2xKsCfwIx8y8Av+evARJljaT208jvVCaBWuBGK/EcBI1rv5kbRaqhjaqiev2HIR4Aa8BmYL+VaALi7owM5ZmaZ9rvufhkkmzKz7n9wK2bWcvdmws1L58A40AhTYRhL3zWEdy1p1cxMGbmZtc1s28ymzayjCAe1TLhnwrM7uQANfJUr5e6QwN07cX0FV4CTxjAFbDYAAAAASUVORK5CYII=", 36: "iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAACYklEQVR42u2XP2hUQRDGv8lpPMEgUQJGO4sgCoL4p7UQ7BQCFoKCjUUKIY2ttYUWgo2xtFUMGFAQRAvRLiAIQkALQZRE8E9AjXn3fjazMKxPc7m7l1yRgWXfvV1uvv3mm9l50oZtWJ8bYID1C5CB8LuxnmAikN3AUP5+LcFs8nkEmAYWgQ/ARFxfazAHgTn+tjNrAsr1ksCcAr46gGWgBAofP4DDtWoKGEjaACYDG0XGTsvn98BoLZpKp3SGbgbHLaotgXwJbPXDWK/1Mgw8zEL0P/vt8+2ehS6A2Qe8DmDasdIZ/A4MJ4Z7Id6TwOdVgkkhLYEFYFvHgGLlBSYCiGKVYJK+JjsOWVZ5r9OZFWG+2HGWhUwa8sqb7JPXlbINISc254ET3TCTwOwFZoODWWAPcL4NDaW1V8BYx5U66OU48DE4uJ8uS1+/+g9QZXg3A2zvBkzDRXwMWApOrmV7Usbdy3QSxXuj6xYkOLrjf7oIXAhXhcUyADSBJ1nhK4FL+fWykq1E37LPJumtPw+YWRGfHeC8pELSZklfJJ0zs0d+uJaZ0e2FacAh4GdgaX9FuEaB5yGsb4ADPW8zQoadDc7mgB0hZEeAd2H9MbCztp4nsHAlOH3q7I37fZTsVsjM+vrnCoEDvAjZVwKXqxr7OrvBBjCYaQXgGzCegNf2uRPSOY1Bn3cBd103z4Cjvr+Z7W9nrP+3WjtmOTNmBjAi6bSkpWyP+SgkNfy5XG0AJG2R9MDMFpLPlQQ8Rf02VVUe8lqRTjstaUzSL0m9zppSUtN9qAOG11FDVR1irc7Nyr7Psj/Vz41V7L9GuwAAAABJRU5ErkJggg=="}
 
 
-def logo_curve(size, steps=14):
-    """Smooth Catmull-Rom curve through LOGO_PTS, scaled to `size`."""
-    p = [LOGO_PTS[0]] + LOGO_PTS + [LOGO_PTS[-1]]
-    out = []
-    for i in range(1, len(p) - 2):
-        p0, p1, p2, p3 = p[i - 1], p[i], p[i + 1], p[i + 2]
-        for k in range(steps):
-            t = k / steps
-            t2, t3 = t * t, t * t * t
-            out.append(tuple(
-                0.5 * ((2 * p1[j]) + (-p0[j] + p2[j]) * t
-                       + (2 * p0[j] - 5 * p1[j] + 4 * p2[j] - p3[j]) * t2
-                       + (-p0[j] + 3 * p1[j] - 3 * p2[j] + p3[j]) * t3)
-                for j in (0, 1)))
-    out.append(LOGO_PTS[-1])
-    return [(x * size, y * size) for x, y in out]
+def pick_by_scale(table, base):
+    """Choose the embedded PNG that best matches the screen's DPI scaling."""
+    scale = root.winfo_fpixels("1i") / 96.0
+    want = base * scale
+    key = min(table, key=lambda k: abs(k - want))
+    return key, tk.PhotoImage(data=table[key])
 
 
+_logo_px, logo_img = pick_by_scale(LOGO_PNGS, 28)
+LOGO_SIZE = _logo_px + 4
 logo = tk.Canvas(
     main_frame, width=LOGO_SIZE, height=LOGO_SIZE, bg=THEME["bg"],
     highlightthickness=0, bd=0, cursor="hand2"
 )
 logo.pack(side="left", padx=(0, 4))
-logo_circle = logo.create_oval(1, 1, LOGO_SIZE - 1, LOGO_SIZE - 1, fill=THEME["active"], outline="")
-_curve = logo_curve(LOGO_SIZE)
-logo.create_line(*[c for pt in _curve for c in pt], fill="white", width=2.4,
-                 capstyle="round", joinstyle="round")
-_tx, _ty = _curve[-1]
-_px, _py = _curve[-3]
-_ang = math.atan2(_ty - _py, _tx - _px)
-_head = [(_tx - 7 * math.cos(_ang + d), _ty - 7 * math.sin(_ang + d)) for d in (0.55, -0.55)]
-logo.create_line(_head[0][0], _head[0][1], _tx, _ty, _head[1][0], _head[1][1],
-                 fill="white", width=2.4, capstyle="round", joinstyle="round")
+logo_ring = logo.create_oval(0, 0, LOGO_SIZE - 1, LOGO_SIZE - 1, outline=THEME["border"], width=1)
+logo.create_image(LOGO_SIZE // 2, LOGO_SIZE // 2, image=logo_img)
 
 toolbar = {"collapsed": False, "animating": False, "moved": False}
 
@@ -645,7 +628,7 @@ def logo_release(e):
 
 
 def logo_hover(on):
-    logo.itemconfig(logo_circle, fill="#60a5fa" if on else THEME["active"])
+    logo.itemconfig(logo_ring, outline=THEME["active"] if on else THEME["border"], width=2 if on else 1)
 
 
 logo.bind("<ButtonPress-1>", logo_press)
@@ -730,13 +713,27 @@ def set_tool(t):
 
 
 for name, icon in tools_list:
-    b = tk.Button(
-        main_frame, text=icon, font=("Segoe UI", 9, "bold" if name == "text" else "normal"),
-        bg=THEME["surface"], fg=THEME["fg"],
-        activebackground=THEME["active"], activeforeground="white",
-        relief="flat", bd=0, width=3, pady=3, cursor="hand2",
-        command=lambda n=name: set_tool(n)
-    )
+    if name == "eraser":
+        # drawn eraser icon, sized to match the other tool buttons
+        _, eraser_img = pick_by_scale(ERASER_PNGS, 18)
+        ref = tool_buttons["pen"]
+        ref.update_idletasks()
+        b = tk.Button(
+            main_frame, image=eraser_img, compound="center",
+            bg=THEME["surface"], activebackground=THEME["active"],
+            relief="flat", bd=0, highlightthickness=0, padx=0, pady=0,
+            width=ref.winfo_reqwidth(), height=ref.winfo_reqheight(),
+            cursor="hand2", command=lambda n=name: set_tool(n)
+        )
+        b.image = eraser_img
+    else:
+        b = tk.Button(
+            main_frame, text=icon, font=("Segoe UI", 9, "bold" if name == "text" else "normal"),
+            bg=THEME["surface"], fg=THEME["fg"],
+            activebackground=THEME["active"], activeforeground="white",
+            relief="flat", bd=0, width=3, pady=3, cursor="hand2",
+            command=lambda n=name: set_tool(n)
+        )
     b.pack(side="left", padx=1)
     b.bind("<Enter>", lambda e, btn=b, n=name: btn.config(bg=THEME["hover"]) if state["tool"] != n else None)
     b.bind("<Leave>", lambda e, btn=b, n=name: btn.config(bg=THEME["surface"]) if state["tool"] != n else None)
