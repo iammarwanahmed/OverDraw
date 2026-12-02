@@ -176,7 +176,7 @@ root.geometry(f"{W}x{H}+0+0")
 root.attributes("-topmost", True)
 root.attributes("-transparentcolor", TRANS)
 
-icon_path = get_app_dir() / "icon.ico"
+icon_path = get_app_dir() / "Icon.ico"
 if icon_path.exists():
     try:
         root.iconbitmap(str(icon_path))

@@ -22,8 +22,8 @@ jobs:
       - name: Build onedir executable with PyInstaller
         run: |
           pip install pyinstaller
-          pyinstaller --noconfirm --onedir --windowed --icon="icon.ico" --name "OverDraw" annotate.py
-          Copy-Item "icon.ico" -Destination "dist\OverDraw\icon.ico"
+          pyinstaller --noconfirm --onedir --windowed --icon="Icon.ico" --name "OverDraw" annotate.py
+          Copy-Item "Icon.ico" -Destination "dist\OverDraw\Icon.ico"
 
       - name: Zip portable folder
         run: |
@@ -32,7 +32,8 @@ jobs:
       - name: Build installer with Inno Setup
         run: |
           choco install innosetup -y
-          "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$version" installer.iss
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

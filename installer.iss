@@ -1,10 +1,14 @@
+#ifndef MyAppVersion
+  #define MyAppVersion "1.0.0"
+#endif
+
 [Setup]
 AppName=OverDraw
-AppVersion=1.0.0
+AppVersion={#MyAppVersion}
 DefaultDirName={autopf}\OverDraw
 DefaultGroupName=OverDraw
 UninstallDisplayIcon={app}\OverDraw.exe
-SetupIconFile=icon.ico
+SetupIconFile=Icon.ico
 Compression=lzma2
 SolidCompression=yes
 OutputDir=dist
@@ -16,11 +20,11 @@ Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription
 
 [Files]
 Source: "dist\OverDraw\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "icon.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "Icon.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\OverDraw"; Filename: "{app}\OverDraw.exe"; IconFilename: "{app}\icon.ico"
-Name: "{autodesktop}\OverDraw"; Filename: "{app}\OverDraw.exe"; IconFilename: "{app}\icon.ico"; Tasks: desktopicon
+Name: "{group}\OverDraw"; Filename: "{app}\OverDraw.exe"; IconFilename: "{app}\Icon.ico"
+Name: "{autodesktop}\OverDraw"; Filename: "{app}\OverDraw.exe"; IconFilename: "{app}\Icon.ico"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\OverDraw.exe"; Description: "Launch OverDraw"; Flags: nowait postinstall skipifsilent
