@@ -1,0 +1,42 @@
+name: Build Windows Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build onedir executable with PyInstaller
+        run: |
+          pip install pyinstaller
+          pyinstaller --noconfirm --onedir --windowed --icon="icon.ico" --name "OverDraw" annotate.py
+          Copy-Item "icon.ico" -Destination "dist\OverDraw\icon.ico"
+
+      - name: Zip portable folder
+        run: |
+          Compress-Archive -Path "dist\OverDraw\*" -DestinationPath "dist\OverDraw-Portable.zip"
+
+      - name: Build installer with Inno Setup
+        run: |
+          choco install innosetup -y
+          "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/OverDraw-Setup.exe
+            dist/OverDraw-Portable.zip

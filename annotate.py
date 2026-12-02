@@ -1,0 +1,797 @@
+"""
+OverDraw for Windows - draw over anything on your screen.
+No extra installs needed (pure Python + tkinter).
+
+Run:  python annotate.py      (or rename to annotate.pyw to run without a console)
+
+Hotkeys (work from anywhere):
+  Ctrl+Alt+D  toggle DRAW mode / PASS-THROUGH mode (click the apps underneath)
+  Ctrl+Alt+Z  undo
+  Ctrl+Alt+C  clear everything
+  Ctrl+Alt+Q  quit
+
+Text tool: click where you want text, type, press Enter to place it.
+  Shift+Enter = new line, Esc = cancel. Text size follows the stroke-size slider.
+"""
+import ctypes
+from datetime import datetime
+import os
+from pathlib import Path
+import struct
+import sys
+import time
+import traceback
+import tkinter as tk
+from tkinter import colorchooser
+import zlib
+
+user32 = ctypes.windll.user32
+gdi32 = ctypes.windll.gdi32
+
+try:
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)
+except Exception:
+    user32.SetProcessDPIAware()
+
+# Explicit 64-bit-safe GDI/User32 signatures
+user32.GetDC.argtypes = [ctypes.c_void_p]
+user32.GetDC.restype = ctypes.c_void_p
+user32.ReleaseDC.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+user32.ReleaseDC.restype = ctypes.c_int
+
+gdi32.CreateCompatibleDC.argtypes = [ctypes.c_void_p]
+gdi32.CreateCompatibleDC.restype = ctypes.c_void_p
+gdi32.CreateCompatibleBitmap.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
+gdi32.CreateCompatibleBitmap.restype = ctypes.c_void_p
+gdi32.SelectObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+gdi32.SelectObject.restype = ctypes.c_void_p
+gdi32.DeleteObject.argtypes = [ctypes.c_void_p]
+gdi32.DeleteObject.restype = ctypes.c_int
+gdi32.DeleteDC.argtypes = [ctypes.c_void_p]
+gdi32.DeleteDC.restype = ctypes.c_int
+gdi32.BitBlt.argtypes = [
+    ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+    ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_uint32
+]
+gdi32.BitBlt.restype = ctypes.c_int
+gdi32.GetDIBits.argtypes = [
+    ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint,
+    ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint
+]
+gdi32.GetDIBits.restype = ctypes.c_int
+
+W = user32.GetSystemMetrics(0)
+H = user32.GetSystemMetrics(1)
+TRANS = "#010203"  # this colour becomes see-through
+
+
+class BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [
+        ("biSize", ctypes.c_uint32),
+        ("biWidth", ctypes.c_int32),
+        ("biHeight", ctypes.c_int32),
+        ("biPlanes", ctypes.c_uint16),
+        ("biBitCount", ctypes.c_uint16),
+        ("biCompression", ctypes.c_uint32),
+        ("biSizeImage", ctypes.c_uint32),
+        ("biXPelsPerMeter", ctypes.c_int32),
+        ("biYPelsPerMeter", ctypes.c_int32),
+        ("biClrUsed", ctypes.c_uint32),
+        ("biClrImportant", ctypes.c_uint32),
+    ]
+
+
+class BITMAPINFO(ctypes.Structure):
+    _fields_ = [
+        ("bmiHeader", BITMAPINFOHEADER),
+        ("bmiColors", ctypes.c_uint32 * 3),
+    ]
+
+
+def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
+    crc = zlib.crc32(chunk_type + data) & 0xFFFFFFFF
+    return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", crc)
+
+
+def _write_rgb_png(path: Path, width: int, height: int, rgb_bytes: bytes) -> None:
+    stride = width * 3
+    raw_rows = bytearray()
+    for y in range(height):
+        raw_rows.append(0)  # filter type 0 (None)
+        start = y * stride
+        raw_rows.extend(rgb_bytes[start:start + stride])
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)  # 8-bit RGB
+    idat = zlib.compress(bytes(raw_rows), level=3)
+    png_data = (
+        b"\x89PNG\r\n\x1a\n"
+        + _png_chunk(b"IHDR", ihdr)
+        + _png_chunk(b"IDAT", idat)
+        + _png_chunk(b"IEND", b"")
+    )
+    path.write_bytes(png_data)
+
+
+def get_pictures_folder() -> Path:
+    """Resolve the current Windows user's Pictures folder on any PC."""
+    try:
+        class GUID(ctypes.Structure):
+            _fields_ = [
+                ("Data1", ctypes.c_uint32),
+                ("Data2", ctypes.c_uint16),
+                ("Data3", ctypes.c_uint16),
+                ("Data4", ctypes.c_uint8 * 8),
+            ]
+
+        # KNOWNFOLDERID for Pictures: {33E28130-4E1E-4676-835A-98395C3BC3BB}
+        folder_id = GUID(
+            0x33E28130, 0x4E1E, 0x4676,
+            (0x83, 0x5A, 0x98, 0x39, 0x5C, 0x3B, 0xC3, 0xBB)
+        )
+        out_path = ctypes.c_wchar_p()
+        hr = ctypes.windll.shell32.SHGetKnownFolderPath(
+            ctypes.byref(folder_id), 0, None, ctypes.byref(out_path)
+        )
+        if hr == 0 and out_path.value:
+            p = Path(out_path.value)
+            ctypes.windll.ole32.CoTaskMemFree(out_path)
+            if p.name:
+                return p
+    except Exception:
+        pass
+
+    userprofile = os.environ.get("USERPROFILE")
+    if userprofile:
+        return Path(userprofile) / "Pictures"
+    return Path.home() / "Pictures"
+
+
+def get_app_dir() -> Path:
+    """Return directory containing the running script or packaged .exe."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent
+
+
+# Modern Dark Theme Palette
+THEME = {
+    "bg": "#18181b",         # Deep zinc dark
+    "surface": "#27272a",    # Elevated button/panel bg
+    "hover": "#3f3f46",      # Hover state
+    "active": "#3b82f6",     # Modern blue accent
+    "fg": "#f4f4f5",         # Crisp off-white text
+    "muted": "#a1a1aa",      # Subtle secondary text
+    "border": "#3f3f46",     # Subtle 1px border
+    "divider": "#2e2e32",    # Subtle vertical separator
+    "draw_on": "#10b981",    # Emerald green
+    "draw_off": "#f59e0b",   # Amber warning
+    "danger": "#ef4444",     # Red quit hover
+}
+
+# ---------- ink window: shows the drawings, clicks pass through it ----------
+root = tk.Tk()
+root.title("OverDraw ink")
+root.overrideredirect(True)
+root.geometry(f"{W}x{H}+0+0")
+root.attributes("-topmost", True)
+root.attributes("-transparentcolor", TRANS)
+
+icon_path = get_app_dir() / "icon.ico"
+if icon_path.exists():
+    try:
+        root.iconbitmap(str(icon_path))
+    except Exception:
+        pass
+
+canvas = tk.Canvas(root, bg=TRANS, highlightthickness=0)
+canvas.pack(fill="both", expand=True)
+root.update_idletasks()
+
+hwnd = user32.GetParent(root.winfo_id()) or root.winfo_id()
+GWL_EXSTYLE = -20
+style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+# LAYERED | TRANSPARENT (click-through) | TOOLWINDOW (no taskbar button)
+user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style | 0x80000 | 0x20 | 0x80)
+
+# ---------- catcher window: nearly invisible, grabs the mouse in draw mode ----------
+catcher = tk.Toplevel(root)
+catcher.overrideredirect(True)
+catcher.geometry(f"{W}x{H}+0+0")
+catcher.configure(bg="white", cursor="crosshair")
+catcher.attributes("-alpha", 0.01)
+catcher.attributes("-topmost", True)
+
+state = {"tool": "pen", "color": "#ff2d2d", "width": 4, "draw_mode": True}
+history = []   # list of canvas item ids, in draw order
+current = {"id": None, "x0": 0, "y0": 0, "pts": []}
+
+# ---------- text tool ----------
+editor = {"win": None, "txt": None, "x": 0, "y": 0, "color": "#ffffff", "size": 16}
+
+
+def text_font_size():
+    return max(12, state["width"] * 5)
+
+
+def commit_text(cancel=False):
+    """Place the text being typed on the canvas (or discard it)."""
+    win = editor["win"]
+    if win is None:
+        return
+    txt = editor["txt"]
+    content = "" if cancel else txt.get("1.0", "end-1c").rstrip()
+    editor["win"] = None
+    editor["txt"] = None
+    try:
+        win.destroy()
+    except Exception:
+        pass
+    if content:
+        item = canvas.create_text(
+            editor["x"], editor["y"], text=content, fill=editor["color"],
+            font=("Segoe UI", editor["size"], "bold"), anchor="nw"
+        )
+        history.append(item)
+
+
+def open_text_editor(x, y):
+    commit_text()
+    editor["x"], editor["y"] = x, y
+    editor["color"] = state["color"]
+    editor["size"] = text_font_size()
+
+    win = tk.Toplevel(root)
+    win.overrideredirect(True)
+    win.attributes("-topmost", True)
+    win.configure(bg=THEME["active"], padx=1, pady=1)
+    win.geometry(f"+{x - 1}+{y - 1}")
+
+    txt = tk.Text(
+        win, width=10, height=1, wrap="none",
+        font=("Segoe UI", editor["size"], "bold"),
+        bg=THEME["bg"], fg=editor["color"], insertbackground=editor["color"],
+        relief="flat", bd=0, highlightthickness=0, padx=0, pady=0,
+        undo=True
+    )
+    txt.pack()
+
+    def resize(e=None):
+        lines = txt.get("1.0", "end-1c").split("\n")
+        txt.config(height=len(lines), width=max(10, max(len(l) for l in lines) + 1))
+
+    def on_return(e):
+        commit_text()
+        return "break"
+
+    def on_shift_return(e):
+        txt.insert("insert", "\n")
+        resize()
+        return "break"
+
+    def on_escape(e):
+        commit_text(cancel=True)
+        return "break"
+
+    txt.bind("<Return>", on_return)
+    txt.bind("<Shift-Return>", on_shift_return)
+    txt.bind("<Escape>", on_escape)
+    txt.bind("<KeyRelease>", resize)
+
+    editor["win"] = win
+    editor["txt"] = txt
+    win.update_idletasks()
+    win.lift()
+    win.focus_force()
+    txt.focus_force()
+
+
+def new_item(x, y):
+    t, c, w = state["tool"], state["color"], state["width"]
+    if t == "pen":
+        return canvas.create_line(x, y, x, y, fill=c, width=w, capstyle="round",
+                                  joinstyle="round", smooth=True)
+    if t == "line":
+        return canvas.create_line(x, y, x, y, fill=c, width=w, capstyle="round")
+    if t == "arrow":
+        return canvas.create_line(x, y, x, y, fill=c, width=w, arrow=tk.LAST,
+                                  arrowshape=(16, 20, 7))
+    if t == "rect":
+        return canvas.create_rectangle(x, y, x, y, outline=c, width=w)
+    if t == "oval":
+        return canvas.create_oval(x, y, x, y, outline=c, width=w)
+
+
+def erase_at(x, y):
+    r = max(12, state["width"] * 2)
+    for item in canvas.find_overlapping(x - r, y - r, x + r, y + r):
+        canvas.delete(item)
+        if item in history:
+            history.remove(item)
+
+
+def on_press(e):
+    # Clicking anywhere finishes any text being typed
+    commit_text()
+    if state["tool"] == "text":
+        open_text_editor(e.x, e.y)
+        return
+    if state["tool"] == "eraser":
+        erase_at(e.x, e.y)
+        return
+    current["x0"], current["y0"] = e.x, e.y
+    current["pts"] = [e.x, e.y]
+    current["id"] = new_item(e.x, e.y)
+
+
+def on_drag(e):
+    if state["tool"] == "eraser":
+        erase_at(e.x, e.y)
+        return
+    i = current["id"]
+    if i is None:
+        return
+    if state["tool"] == "pen":
+        current["pts"] += [e.x, e.y]
+        canvas.coords(i, *current["pts"])
+    else:
+        canvas.coords(i, current["x0"], current["y0"], e.x, e.y)
+
+
+def on_release(e):
+    if current["id"] is not None:
+        history.append(current["id"])
+        current["id"] = None
+
+
+catcher.bind("<ButtonPress-1>", on_press)
+catcher.bind("<B1-Motion>", on_drag)
+catcher.bind("<ButtonRelease-1>", on_release)
+
+
+def undo():
+    commit_text(cancel=True)
+    while history:
+        i = history.pop()
+        if canvas.find_withtag(i):
+            canvas.delete(i)
+            break
+
+
+def clear():
+    commit_text(cancel=True)
+    canvas.delete("all")
+    history.clear()
+
+
+def log_error(text):
+    """Write errors next to the script or .exe so failures are never silent."""
+    try:
+        log = get_app_dir() / "overdraw_error.log"
+        with open(log, "a", encoding="utf-8") as f:
+            f.write(f"[{datetime.now()}]\n{text}\n\n")
+    except Exception:
+        pass
+
+
+def save_screenshot():
+    """Capture the whole screen (apps + annotations) to <Pictures>/Annotations."""
+    hdc_screen = hdc_mem = hbmp = None
+    try:
+        commit_text()
+        hide_tooltip()
+        save_dir = get_pictures_folder() / "Annotations"
+        save_dir.mkdir(parents=True, exist_ok=True)
+
+        # Temporarily hide the floating toolbar so it isn't in the screenshot
+        bar.withdraw()
+        root.update_idletasks()
+        root.update()
+        time.sleep(0.15)  # give Windows a moment to actually remove the toolbar
+
+        hdc_screen = user32.GetDC(None)
+        hdc_mem = gdi32.CreateCompatibleDC(hdc_screen)
+        hbmp = gdi32.CreateCompatibleBitmap(hdc_screen, W, H)
+        old_bmp = gdi32.SelectObject(hdc_mem, hbmp)
+
+        SRCCOPY = 0x00CC0020
+        CAPTUREBLT = 0x40000000
+        if not gdi32.BitBlt(hdc_mem, 0, 0, W, H, hdc_screen, 0, 0, SRCCOPY | CAPTUREBLT):
+            if not gdi32.BitBlt(hdc_mem, 0, 0, W, H, hdc_screen, 0, 0, SRCCOPY):
+                raise RuntimeError("BitBlt failed")
+
+        # GetDIBits requires the bitmap to NOT be selected into a DC
+        gdi32.SelectObject(hdc_mem, old_bmp)
+
+        bmi = BITMAPINFO()
+        bmi.bmiHeader.biSize = ctypes.sizeof(BITMAPINFOHEADER)
+        bmi.bmiHeader.biWidth = W
+        bmi.bmiHeader.biHeight = -H  # top-down DIB
+        bmi.bmiHeader.biPlanes = 1
+        bmi.bmiHeader.biBitCount = 32
+        bmi.bmiHeader.biCompression = 0  # BI_RGB
+
+        buf_size = W * H * 4
+        buf = (ctypes.c_uint8 * buf_size)()
+        lines = gdi32.GetDIBits(hdc_screen, hbmp, 0, H, buf, ctypes.byref(bmi), 0)
+
+        gdi32.DeleteObject(hbmp)
+        gdi32.DeleteDC(hdc_mem)
+        user32.ReleaseDC(None, hdc_screen)
+        hbmp = hdc_mem = hdc_screen = None
+
+        # Restore toolbar immediately
+        bar.deiconify()
+        bar.attributes("-topmost", True)
+        bar.lift()
+
+        if lines <= 0:
+            raise RuntimeError("GetDIBits returned 0 scanlines")
+
+        # BGRA -> RGB using fast slicing (no per-pixel Python loop)
+        raw = bytes(buf)
+        rgb = bytearray(W * H * 3)
+        rgb[0::3] = raw[2::4]  # R
+        rgb[1::3] = raw[1::4]  # G
+        rgb[2::3] = raw[0::4]  # B
+
+        filename = datetime.now().strftime("screen_%Y%m%d_%H%M%S.png")
+        out_file = save_dir / filename
+        _write_rgb_png(out_file, W, H, bytes(rgb))
+        print(f"Saved: {out_file}")
+
+        save_btn.config(text="✓", bg=THEME["draw_on"], fg="#052e16")
+        root.after(900, lambda: save_btn.config(
+            text="💾", bg=THEME["surface"], fg=THEME["fg"]
+        ))
+    except Exception:
+        err = traceback.format_exc()
+        print(err)
+        log_error(err)
+        try:
+            if hbmp:
+                gdi32.DeleteObject(hbmp)
+            if hdc_mem:
+                gdi32.DeleteDC(hdc_mem)
+            if hdc_screen:
+                user32.ReleaseDC(None, hdc_screen)
+        except Exception:
+            pass
+        bar.deiconify()
+        bar.attributes("-topmost", True)
+        bar.lift()
+        save_btn.config(text="!", bg=THEME["danger"], fg="white")
+        root.after(1200, lambda: save_btn.config(
+            text="💾", bg=THEME["surface"], fg=THEME["fg"]
+        ))
+
+
+# ---------- slim floating horizontal toolbar ----------
+bar = tk.Toplevel(root)
+bar.overrideredirect(True)  # Removes clunky Windows titlebar
+bar.attributes("-topmost", True)
+bar.attributes("-alpha", 0.96)
+bar.configure(bg=THEME["border"], padx=1, pady=1)  # 1px crisp outer border
+bar.geometry("+30+24")
+
+# Windows 11 native rounded corners (gracefully ignored on Windows 10)
+bar.update_idletasks()
+try:
+    bar_hwnd = user32.GetParent(bar.winfo_id()) or bar.winfo_id()
+    ctypes.windll.dwmapi.DwmSetWindowAttribute(
+        bar_hwnd, 33, ctypes.byref(ctypes.c_int(2)), 4
+    )
+except Exception:
+    pass
+
+# ---------- hover tooltip popup ----------
+tip_win = tk.Toplevel(root)
+tip_win.withdraw()
+tip_win.overrideredirect(True)
+tip_win.attributes("-topmost", True)
+tip_win.configure(bg=THEME["border"], padx=1, pady=1)
+
+tip_lbl = tk.Label(
+    tip_win, text="", font=("Segoe UI", 8),
+    bg=THEME["surface"], fg=THEME["fg"], padx=7, pady=3
+)
+tip_lbl.pack()
+
+tip_timer = {"after_id": None}
+
+
+def hide_tooltip(e=None):
+    if tip_timer["after_id"] is not None:
+        root.after_cancel(tip_timer["after_id"])
+        tip_timer["after_id"] = None
+    tip_win.withdraw()
+
+
+def attach_tooltip(widget, text_or_fn, delay_ms=300):
+    def show_now():
+        tip_timer["after_id"] = None
+        if not widget.winfo_exists() or not bar.winfo_viewable():
+            return
+        msg = text_or_fn() if callable(text_or_fn) else text_or_fn
+        if not msg:
+            return
+        tip_lbl.config(text=msg)
+        tip_win.update_idletasks()
+        px = root.winfo_pointerx() + 10
+        py = root.winfo_pointery() + 20
+        tw = tip_win.winfo_reqwidth()
+        th = tip_win.winfo_reqheight()
+        if px + tw > W - 8:
+            px = max(8, W - tw - 8)
+        if py + th > H - 8:
+            py = max(8, root.winfo_pointery() - th - 10)
+        tip_win.geometry(f"+{px}+{py}")
+        tip_win.deiconify()
+        tip_win.lift()
+
+    def on_enter(e):
+        hide_tooltip()
+        tip_timer["after_id"] = root.after(delay_ms, show_now)
+
+    widget.bind("<Enter>", on_enter, add="+")
+    widget.bind("<Leave>", hide_tooltip, add="+")
+    widget.bind("<ButtonPress>", hide_tooltip, add="+")
+
+
+main_frame = tk.Frame(bar, bg=THEME["bg"], padx=8, pady=5)
+main_frame.pack(fill="both", expand=True)
+
+# Draggable grip handle on left
+drag_data = {"x": 0, "y": 0}
+
+
+def start_drag(e):
+    hide_tooltip()
+    drag_data["x"] = e.x
+    drag_data["y"] = e.y
+
+
+def do_drag(e):
+    x = bar.winfo_x() + e.x - drag_data["x"]
+    y = bar.winfo_y() + e.y - drag_data["y"]
+    bar.geometry(f"+{x}+{y}")
+
+
+def add_divider():
+    tk.Frame(main_frame, bg=THEME["divider"], width=1, height=22).pack(side="left", padx=6)
+
+
+grip = tk.Label(
+    main_frame, text="⠿", font=("Segoe UI", 10),
+    bg=THEME["bg"], fg=THEME["muted"], cursor="fleur", padx=2
+)
+grip.pack(side="left")
+grip.bind("<ButtonPress-1>", start_drag)
+grip.bind("<B1-Motion>", do_drag)
+attach_tooltip(grip, "Drag toolbar")
+
+
+def apply_mode(draw_enabled):
+    state["draw_mode"] = draw_enabled
+    if state["draw_mode"]:
+        catcher.deiconify()
+        catcher.attributes("-topmost", True)
+        mode_btn.config(text="● DRAW", bg=THEME["draw_on"], fg="#052e16")
+    else:
+        commit_text()
+        catcher.withdraw()
+        mode_btn.config(text="○ PASS", bg=THEME["draw_off"], fg="#451a03")
+    bar.attributes("-topmost", True)
+    bar.lift()
+
+
+# Mode toggle pill
+def toggle_mode():
+    apply_mode(not state["draw_mode"])
+
+
+mode_btn = tk.Button(
+    main_frame, text="● DRAW", font=("Segoe UI", 8, "bold"),
+    bg=THEME["draw_on"], fg="#052e16", activebackground=THEME["draw_on"],
+    relief="flat", bd=0, padx=8, pady=4, cursor="hand2", command=toggle_mode
+)
+mode_btn.pack(side="left")
+attach_tooltip(
+    mode_btn,
+    lambda: "Draw mode (click for Pass-through) · Ctrl+Alt+D"
+    if state["draw_mode"]
+    else "Pass-through mode (click for Draw) · Ctrl+Alt+D"
+)
+
+add_divider()
+
+# Tools strip
+tool_buttons = {}
+tools_list = [
+    ("pen", "✎"), ("line", "╱"), ("arrow", "↗"),
+    ("rect", "□"), ("oval", "○"), ("text", "T"), ("eraser", "⌫")
+]
+tool_names = {
+    "pen": "Pen",
+    "line": "Line",
+    "arrow": "Arrow",
+    "rect": "Rectangle",
+    "oval": "Oval",
+    "text": "Text · click, type, Enter to place · Shift+Enter new line · Esc cancel · size = slider",
+    "eraser": "Eraser",
+}
+
+
+def set_tool(t):
+    commit_text()
+    state["tool"] = t
+    catcher.config(cursor="xterm" if t == "text" else "crosshair")
+    for name, b in tool_buttons.items():
+        if name == t:
+            b.config(bg=THEME["active"], fg="white")
+        else:
+            b.config(bg=THEME["surface"], fg=THEME["fg"])
+    if not state["draw_mode"]:
+        toggle_mode()
+
+
+for name, icon in tools_list:
+    b = tk.Button(
+        main_frame, text=icon, font=("Segoe UI", 9, "bold" if name == "text" else "normal"),
+        bg=THEME["surface"], fg=THEME["fg"],
+        activebackground=THEME["active"], activeforeground="white",
+        relief="flat", bd=0, width=3, pady=3, cursor="hand2",
+        command=lambda n=name: set_tool(n)
+    )
+    b.pack(side="left", padx=1)
+    b.bind("<Enter>", lambda e, btn=b, n=name: btn.config(bg=THEME["hover"]) if state["tool"] != n else None)
+    b.bind("<Leave>", lambda e, btn=b, n=name: btn.config(bg=THEME["surface"]) if state["tool"] != n else None)
+    attach_tooltip(b, tool_names[name])
+    tool_buttons[name] = b
+
+add_divider()
+
+# Color swatches row
+swatch_buttons = {}
+colors = [
+    ("#ff2d2d", "Red"),
+    ("#ffd400", "Yellow"),
+    ("#10b981", "Green"),
+    ("#3b82f6", "Blue"),
+    ("#a855f7", "Purple"),
+    ("#ffffff", "White"),
+]
+
+
+def pick_color(c=None):
+    hide_tooltip()
+    prev_mode = state["draw_mode"]
+    if c is None:
+        # Temporarily switch to pass-through mode so you can click inside the picker freely
+        apply_mode(False)
+        try:
+            c = colorchooser.askcolor(color=state["color"], parent=bar)[1]
+        finally:
+            apply_mode(prev_mode)
+    if c:
+        state["color"] = c
+        custom_btn.config(bg=c)
+        for hex_col, sw in swatch_buttons.items():
+            sw.config(highlightthickness=2 if hex_col == c else 0)
+        if state["tool"] == "eraser":
+            set_tool("pen")
+
+
+for c, cname in colors:
+    sw = tk.Frame(
+        main_frame, bg=c, width=16, height=16, cursor="hand2",
+        highlightbackground="white", highlightthickness=2 if c == state["color"] else 0
+    )
+    sw.pack_propagate(False)
+    sw.pack(side="left", padx=1.5)
+    sw.bind("<Button-1>", lambda e, col=c: pick_color(col))
+    attach_tooltip(sw, f"Color: {cname} ({c})")
+    swatch_buttons[c] = sw
+
+custom_btn = tk.Button(
+    main_frame, text="+", font=("Segoe UI", 8, "bold"),
+    bg=state["color"], fg="black", relief="flat", bd=0,
+    width=2, pady=2, cursor="hand2", command=pick_color
+)
+custom_btn.pack(side="left", padx=(3, 0))
+attach_tooltip(custom_btn, "Custom color picker")
+
+add_divider()
+
+# Compact stroke size slider + live readout
+size_lbl = tk.Label(
+    main_frame, text="4px", font=("Segoe UI", 8),
+    bg=THEME["bg"], fg=THEME["muted"], width=4
+)
+size_lbl.pack(side="left", padx=(0, 2))
+attach_tooltip(size_lbl, lambda: f"Stroke size: {state['width']}px · text size: {text_font_size()}pt")
+
+
+def set_width(v):
+    val = int(float(v))
+    state["width"] = val
+    size_lbl.config(text=f"{val}px")
+
+
+size_scale = tk.Scale(
+    main_frame, from_=1, to=30, orient="horizontal", length=64,
+    bg=THEME["bg"], fg=THEME["fg"], troughcolor=THEME["surface"],
+    activebackground=THEME["active"], highlightthickness=0, bd=0,
+    sliderlength=12, width=7, showvalue=False, command=set_width
+)
+size_scale.pack(side="left")
+size_scale.set(4)
+attach_tooltip(size_scale, lambda: f"Stroke size: {state['width']}px (1–30) · text size: {text_font_size()}pt")
+
+add_divider()
+
+
+# Action buttons (Save / Undo / Clear / Quit)
+def make_action_btn(text, cmd, hover_bg=THEME["hover"], fg=THEME["fg"]):
+    btn = tk.Button(
+        main_frame, text=text, font=("Segoe UI", 8, "bold"),
+        bg=THEME["surface"], fg=fg,
+        activebackground=hover_bg, activeforeground="white",
+        relief="flat", bd=0, padx=6, pady=3, cursor="hand2", command=cmd
+    )
+    btn.bind("<Enter>", lambda e, b=btn, hb=hover_bg: b.config(bg=hb, fg="white"))
+    btn.bind("<Leave>", lambda e, b=btn, orig_fg=fg: b.config(bg=THEME["surface"], fg=orig_fg))
+    return btn
+
+
+save_btn = make_action_btn("💾", save_screenshot)
+save_btn.pack(side="left", padx=1)
+attach_tooltip(save_btn, "Save screenshot to Pictures\\Annotations")
+
+undo_btn = make_action_btn("↶", undo)
+undo_btn.pack(side="left", padx=1)
+attach_tooltip(undo_btn, "Undo · Ctrl+Alt+Z")
+
+clear_btn = make_action_btn("🗑", clear)
+clear_btn.pack(side="left", padx=1)
+attach_tooltip(clear_btn, "Delete / Clear all · Ctrl+Alt+C")
+
+quit_btn = make_action_btn("✕", root.destroy, hover_bg=THEME["danger"], fg=THEME["muted"])
+quit_btn.pack(side="left", padx=(3, 0))
+attach_tooltip(quit_btn, "Quit · Ctrl+Alt+Q")
+
+set_tool("pen")
+
+# ---------- global hotkeys (polled, no extra libraries) ----------
+VK = {"ctrl": 0x11, "alt": 0x12, "D": 0x44, "Z": 0x5A, "C": 0x43, "Q": 0x51}
+was_down = {k: False for k in "DZCQ"}
+actions = {"D": toggle_mode, "Z": undo, "C": clear, "Q": lambda: root.destroy()}
+
+
+def down(vk):
+    return bool(user32.GetAsyncKeyState(vk) & 0x8000)
+
+
+def poll():
+    mods = down(VK["ctrl"]) and down(VK["alt"])
+    for k in "DZCQ":
+        d = mods and down(VK[k])
+        if d and not was_down[k]:
+            actions[k]()
+            if not root.winfo_exists():
+                return
+        was_down[k] = d
+    # keep ink + toolbar above other windows
+    root.attributes("-topmost", True)
+    if state["draw_mode"]:
+        catcher.attributes("-topmost", True)
+    if editor["win"] is not None:
+        editor["win"].attributes("-topmost", True)
+    bar.attributes("-topmost", True)
+    if tip_win.winfo_viewable():
+        tip_win.attributes("-topmost", True)
+    root.after(60, poll)
+
+
+poll()
+bar.lift()
+root.mainloop()
