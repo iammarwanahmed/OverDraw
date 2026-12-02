@@ -15,6 +15,7 @@ Text tool: click where you want text, type, press Enter to place it.
 """
 import ctypes
 from datetime import datetime
+import math
 import os
 from pathlib import Path
 import struct
@@ -583,6 +584,77 @@ def add_divider():
     tk.Frame(main_frame, bg=THEME["divider"], width=1, height=22).pack(side="left", padx=6)
 
 
+# ---------- round logo button: click = smoothly hide / show the toolbar ----------
+LOGO_PTS = [(0.24, 0.74), (0.38, 0.46), (0.58, 0.34), (0.76, 0.28)]  # pen swoosh
+LOGO_SIZE = 30
+
+
+def logo_curve(size, steps=14):
+    """Smooth Catmull-Rom curve through LOGO_PTS, scaled to `size`."""
+    p = [LOGO_PTS[0]] + LOGO_PTS + [LOGO_PTS[-1]]
+    out = []
+    for i in range(1, len(p) - 2):
+        p0, p1, p2, p3 = p[i - 1], p[i], p[i + 1], p[i + 2]
+        for k in range(steps):
+            t = k / steps
+            t2, t3 = t * t, t * t * t
+            out.append(tuple(
+                0.5 * ((2 * p1[j]) + (-p0[j] + p2[j]) * t
+                       + (2 * p0[j] - 5 * p1[j] + 4 * p2[j] - p3[j]) * t2
+                       + (-p0[j] + 3 * p1[j] - 3 * p2[j] + p3[j]) * t3)
+                for j in (0, 1)))
+    out.append(LOGO_PTS[-1])
+    return [(x * size, y * size) for x, y in out]
+
+
+logo = tk.Canvas(
+    main_frame, width=LOGO_SIZE, height=LOGO_SIZE, bg=THEME["bg"],
+    highlightthickness=0, bd=0, cursor="hand2"
+)
+logo.pack(side="left", padx=(0, 4))
+logo_circle = logo.create_oval(1, 1, LOGO_SIZE - 1, LOGO_SIZE - 1, fill=THEME["active"], outline="")
+_curve = logo_curve(LOGO_SIZE)
+logo.create_line(*[c for pt in _curve for c in pt], fill="white", width=2.4,
+                 capstyle="round", joinstyle="round")
+_tx, _ty = _curve[-1]
+_px, _py = _curve[-3]
+_ang = math.atan2(_ty - _py, _tx - _px)
+_head = [(_tx - 7 * math.cos(_ang + d), _ty - 7 * math.sin(_ang + d)) for d in (0.55, -0.55)]
+logo.create_line(_head[0][0], _head[0][1], _tx, _ty, _head[1][0], _head[1][1],
+                 fill="white", width=2.4, capstyle="round", joinstyle="round")
+
+toolbar = {"collapsed": False, "animating": False, "moved": False}
+
+
+def logo_press(e):
+    hide_tooltip()
+    toolbar["moved"] = False
+    start_drag(e)
+
+
+def logo_motion(e):
+    if abs(e.x - drag_data["x"]) + abs(e.y - drag_data["y"]) > 4:
+        toolbar["moved"] = True
+    if toolbar["moved"]:
+        do_drag(e)
+
+
+def logo_release(e):
+    if not toolbar["moved"]:
+        toggle_toolbar()
+
+
+def logo_hover(on):
+    logo.itemconfig(logo_circle, fill="#60a5fa" if on else THEME["active"])
+
+
+logo.bind("<ButtonPress-1>", logo_press)
+logo.bind("<B1-Motion>", logo_motion)
+logo.bind("<ButtonRelease-1>", logo_release)
+logo.bind("<Enter>", lambda e: logo_hover(True), add="+")
+logo.bind("<Leave>", lambda e: logo_hover(False), add="+")
+attach_tooltip(logo, lambda: "Show toolbar" if toolbar["collapsed"] else "Hide toolbar (click) · drag to move")
+
 grip = tk.Label(
     main_frame, text="⠿", font=("Segoe UI", 10),
     bg=THEME["bg"], fg=THEME["muted"], cursor="fleur", padx=2
@@ -783,6 +855,54 @@ quit_btn.pack(side="left", padx=(3, 0))
 attach_tooltip(quit_btn, "Quit · Ctrl+Alt+Q")
 
 set_tool("pen")
+
+# ---------- smooth collapse / expand ----------
+def ease(t):
+    return 4 * t * t * t if t < 0.5 else 1 - ((-2 * t + 2) ** 3) / 2
+
+
+def animate_bar(w_from, w_to, done, duration=0.26):
+    h = bar.winfo_height()
+    t0 = time.perf_counter()
+    toolbar["animating"] = True
+
+    def step():
+        if not bar.winfo_exists():
+            return
+        t = min(1.0, (time.perf_counter() - t0) / duration)
+        w = int(w_from + (w_to - w_from) * ease(t))
+        bar.geometry(f"{w}x{h}+{bar.winfo_x()}+{bar.winfo_y()}")
+        if t < 1.0:
+            root.after(10, step)
+        else:
+            toolbar["animating"] = False
+            done()
+
+    step()
+
+
+def toggle_toolbar():
+    if toolbar["animating"]:
+        return
+    hide_tooltip()
+    bar.update_idletasks()
+    cur_w = bar.winfo_width()
+    if not toolbar["collapsed"]:
+        collapsed_w = 2 + logo.winfo_x() * 2 + LOGO_SIZE
+        toolbar["collapsed"] = True
+        animate_bar(cur_w, collapsed_w, lambda: None)
+    else:
+        full_w = bar.winfo_reqwidth()
+        toolbar["collapsed"] = False
+
+        def finished():
+            # back to natural size so the bar keeps fitting its content
+            x, y = bar.winfo_x(), bar.winfo_y()
+            bar.wm_geometry("")
+            bar.geometry(f"+{x}+{y}")
+
+        animate_bar(cur_w, full_w, finished)
+
 
 # ---------- global hotkeys (polled, no extra libraries) ----------
 VK = {"ctrl": 0x11, "alt": 0x12, "D": 0x44, "Z": 0x5A, "C": 0x43, "Q": 0x51}
