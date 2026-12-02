@@ -33,6 +33,12 @@ try:
 except Exception:
     user32.SetProcessDPIAware()
 
+# Own taskbar identity (so it shows the OverDraw icon, not python's)
+try:
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("OverDraw.App")
+except Exception:
+    pass
+
 # Explicit 64-bit-safe GDI/User32 signatures
 user32.GetDC.argtypes = [ctypes.c_void_p]
 user32.GetDC.restype = ctypes.c_void_p
@@ -483,6 +489,23 @@ try:
 except Exception:
     pass
 
+# ---------- taskbar button (the toolbar represents the app in the taskbar) ----------
+bar.title("OverDraw")
+if icon_path.exists():
+    try:
+        bar.iconbitmap(str(icon_path))
+    except Exception:
+        pass
+try:
+    bar_hwnd = user32.GetParent(bar.winfo_id()) or bar.winfo_id()
+    ex = user32.GetWindowLongW(bar_hwnd, GWL_EXSTYLE)
+    # APPWINDOW on, TOOLWINDOW off -> shows in the taskbar
+    user32.SetWindowLongW(bar_hwnd, GWL_EXSTYLE, (ex | 0x40000) & ~0x80)
+    bar.withdraw()
+    bar.deiconify()  # re-map so Windows registers the taskbar button
+except Exception:
+    pass
+
 # ---------- hover tooltip popup ----------
 tip_win = tk.Toplevel(root)
 tip_win.withdraw()
@@ -780,6 +803,8 @@ def poll():
             if not root.winfo_exists():
                 return
         was_down[k] = d
+    if bar.state() == "iconic":
+        bar.deiconify()
     # keep ink + toolbar above other windows
     root.attributes("-topmost", True)
     if state["draw_mode"]:
